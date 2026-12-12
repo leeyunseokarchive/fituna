@@ -351,7 +351,7 @@ FiTuna는 **추천까지만** 합니다. 산출물은 탐색 중에 이미 만�
 
 - **결과는 실행한 기기에서만 유효** — 사양표로 다른 기기의 결과를 추정하지 않습니다. 다른 기기에 적용할 설정이 필요하면 그 기기에서 FiTuna를 실행하세요(크로스플랫폼 CLI라 그대로 동작합니다). 기기마다 답이 다르다는 것이 실측이 필요한 이유입니다 — [같은 모델, M3 Pro와 T4의 상반된 결과](docs/RESULTS.md#run-4--nvidia-tesla-t4-linux-google-colab)
 - **단일 GPU만 지원** — `--tensor-split` 없음
-- **Windows AMD 자동 감지 불가** — `--gpu amd --vram-mb <N>`으로 수동 지정
+- **Windows AMD 감지** — `rocm-smi`를 사용할 수 없으면 DXGI에서 전용 비디오 메모리가 가장 큰 AMD 어댑터를 선택합니다. 공유 메모리는 제외합니다. 감지에 실패하거나 다른 카드가 선택되면 `--gpu amd --vram-mb <N>`으로 직접 지정하세요.
 - **품질 = 선택한 코퍼스의 perplexity** — 대리 지표. 실제 작업과 비슷한 텍스트로 측정할 것. `--quality-metric kld`는 보고서에 KL divergence를 추가하지만 통과/탈락 판정은 아직 perplexity 기준 ([#49](https://github.com/leeyunseokarchive/fituna/issues/49))
 - **판정은 `--ppl-chunks`에 의존** — 예산에 가까운 후보는 재측정 후 신뢰 ([측정된 영향](docs/RESULTS.md#how-big-is-a-perplexity-gap-the-error-bar-we-had-been-discarding))
 - **벤치마크는 발열에 민감** — 목표와 몇 tok/s 차이의 판정은 경계선 ([변동성 분석](docs/RESULTS.md#run-to-run-variance-measured-not-hidden))

@@ -179,6 +179,50 @@ def test_detect_hardware_falls_through_to_amd_when_no_nvidia(monkeypatch):
     assert hw.vram_mb == 25757220864 // (1024 * 1024)
 
 
+def test_windows_amd_picks_one_hardware_adapter(monkeypatch):
+    monkeypatch.setattr(hardware.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(hardware, "_run", lambda cmd: None)
+    monkeypatch.setattr(hardware, "_detect_ram_mb", lambda: 32768)
+    # Vendor ID, name, dedicated bytes, DXGI flags. No shared memory.
+    adapters = [
+        (0x10DE, "Other vendor", 32 << 30, 0),
+        (0x1002, "Software", 48 << 30, 2),
+        (0x1002, "Remote", 64 << 30, 1),
+        (0x1002, "AMD Graphics", 512 << 20, 0),
+        (0x1002, " Radeon RX 7900 XTX ", 24 << 30, 0),
+        (0x1002, "Smaller card", 8 << 30, 0),
+    ]
+    monkeypatch.setattr(hardware, "_dxgi_adapters", lambda: adapters)
+    hw = detect_hardware()
+    assert hw.gpu_vendor == GPUVendor.AMD
+    assert (hw.gpu_name, hw.vram_mb) == ("Radeon RX 7900 XTX", 24576)
+    assert parse_manual_hardware("amd", 8192).vram_mb == 8192
+    assert parse_manual_hardware("none", None).gpu_vendor == GPUVendor.NONE
+
+
+def test_windows_amd_ignores_shared_only_and_handles_dxgi_failure(monkeypatch):
+    monkeypatch.setattr(hardware.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(hardware, "_run", lambda cmd: "unrecognized output")
+    monkeypatch.setattr(hardware, "_dxgi_adapters", lambda: [(0x1002, "AMD", 0, 0)])
+    assert hardware._detect_amd() is None
+
+    def unavailable():
+        raise OSError("DXGI unavailable")
+
+    monkeypatch.setattr(hardware, "_dxgi_adapters", unavailable)
+    assert hardware._detect_amd() is None
+
+
+def test_amd_only_tries_dxgi_on_windows_after_rocm(monkeypatch):
+    monkeypatch.setattr(hardware, "_dxgi_adapters", lambda: pytest.fail("unexpected DXGI probe"))
+    monkeypatch.setattr(hardware.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(hardware, "_run", lambda cmd: "Card series: RX\nVRAM Total Memory (B): 8589934592")
+    assert hardware._detect_amd() == ("RX", 8192)
+    monkeypatch.setattr(hardware.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(hardware, "_run", lambda cmd: None)
+    assert hardware._detect_amd() is None
+
+
 def test_detect_hardware_apple_silicon_uses_unified_memory_for_vram(monkeypatch):
     monkeypatch.setattr(hardware.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(hardware.os, "cpu_count", lambda: 10)

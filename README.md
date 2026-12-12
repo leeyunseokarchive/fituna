@@ -332,7 +332,7 @@ serving the model stays llama.cpp's job
 
 - **Results are valid only on the machine that ran them** — FiTuna never extrapolates another machine's numbers from a spec sheet. Need a config for a different machine? Run FiTuna there (it's a cross-platform CLI). Machines disagreeing is exactly why measurement beats estimation — [same model, opposite verdicts on M3 Pro vs T4](docs/RESULTS.en.md#run-4--nvidia-tesla-t4-linux-google-colab)
 - **Single GPU only** — no `--tensor-split`
-- **No Windows AMD auto-detection** — pass `--gpu amd --vram-mb <N>`
+- **Windows AMD detection** — if `rocm-smi` is unavailable, FiTuna uses the AMD adapter with the most dedicated video memory reported by DXGI. Shared RAM is excluded. If detection fails or selects the wrong card, pass `--gpu amd --vram-mb <N>`.
 - **Quality = perplexity on the corpus you choose** — a proxy; measure on text resembling your workload. `--quality-metric kld` adds KL divergence to the report, but the pass/fail gate is still perplexity ([#49](https://github.com/leeyunseokarchive/fituna/issues/49))
 - **Verdicts depend on `--ppl-chunks`** — re-measure candidates close to your budget ([measured effect](docs/RESULTS.en.md#how-big-is-a-perplexity-gap-the-error-bar-we-had-been-discarding))
 - **Benchmarks are thermally sensitive** — verdicts within a few tok/s of target are marginal ([variance analysis](docs/RESULTS.en.md#run-to-run-variance-measured-not-hidden))

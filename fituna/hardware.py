@@ -5,11 +5,11 @@
 
 Detects the local :class:`~fituna.config.HardwareProfile` by shelling out to
 vendor CLIs (``nvidia-smi``, ``rocm-smi``, ``system_profiler``) with a
-``platform``-module CPU-only fallback, and merges it with any user-supplied
+Windows DXGI fallback for AMD cards, a CPU-only fallback, and merges it with any user-supplied
 overrides from the CLI.
 
 Design notes:
-- Every vendor probe is split into "run the CLI" (``_run``) and "parse its
+- Each CLI probe is split into "run the CLI" (``_run``) and "parse its
   output" (``_parse_*``) so the parsing logic is unit-testable without a
   real GPU or subprocess mocking gymnastics -- tests can feed sample text
   straight to the ``_parse_*`` functions, or monkeypatch ``subprocess.run``
@@ -108,11 +108,82 @@ def _parse_rocm_smi(out: str) -> Optional[tuple[str, Optional[int]]]:
     return (name or "AMD GPU", vram_mb)
 
 
+def _dxgi_adapters() -> list[tuple[int, str, int, int]]:
+    """Read (vendor ID, name, dedicated bytes, flags) from each Windows adapter."""
+    import ctypes as ct
+    from uuid import UUID
+
+    class AdapterDesc1(ct.Structure):
+        # DXGI_ADAPTER_DESC1 in dxgi.h. SIZE_T must not truncate VRAM at 4 GiB.
+        _fields_ = [
+            ("Description", ct.c_wchar * 128),
+            ("VendorId", ct.c_uint),
+            ("DeviceId", ct.c_uint),
+            ("SubSysId", ct.c_uint),
+            ("Revision", ct.c_uint),
+            ("DedicatedVideoMemory", ct.c_size_t),
+            ("DedicatedSystemMemory", ct.c_size_t),
+            ("SharedSystemMemory", ct.c_size_t),
+            ("AdapterLuid", ct.c_uint * 2),
+            ("Flags", ct.c_uint),
+        ]
+
+    ptr = ct.c_void_p
+
+    def method(obj, slot, result, *args):
+        # COM method slots from IDXGIFactory1Vtbl / IDXGIAdapter1Vtbl.
+        table = ct.cast(obj, ct.POINTER(ct.POINTER(ptr))).contents
+        return ct.WINFUNCTYPE(result, ptr, *args)(table[slot])
+
+    create = ct.WinDLL("dxgi.dll", winmode=0x800).CreateDXGIFactory1  # System32
+    create.argtypes = [ptr, ct.POINTER(ptr)]
+    create.restype = ct.c_long
+    iid = UUID("770aae78-f26f-4dba-a829-253c83d1b387").bytes_le  # IDXGIFactory1
+    factory = ptr()
+    if create(iid, ct.byref(factory)) < 0 or not factory:
+        return []
+
+    adapters = []
+    try:
+        enum = method(factory, 12, ct.c_long, ct.c_uint, ct.POINTER(ptr))  # EnumAdapters1
+        index = 0
+        while True:
+            adapter = ptr()
+            if enum(factory, index, ct.byref(adapter)) < 0 or not adapter:
+                break
+            index += 1
+            try:
+                desc = AdapterDesc1()
+                get_desc = method(adapter, 10, ct.c_long, ct.POINTER(AdapterDesc1))
+                if get_desc(adapter, ct.byref(desc)) < 0:
+                    continue
+                adapters.append((desc.VendorId, desc.Description, desc.DedicatedVideoMemory, desc.Flags))
+            finally:
+                method(adapter, 2, ct.c_ulong)(adapter)  # IUnknown::Release
+    finally:
+        method(factory, 2, ct.c_ulong)(factory)
+    return adapters
+
+
 def _detect_amd() -> Optional[tuple[str, Optional[int]]]:
     out = _run(["rocm-smi", "--showproductname", "--showmeminfo", "vram"])
-    if out is None:
+    parsed = _parse_rocm_smi(out) if out else None
+    if parsed is not None or platform.system() != "Windows":
+        return parsed
+
+    # Pick one local hardware adapter. Never pool cards or count shared RAM.
+    try:
+        cards = _dxgi_adapters()
+    except (OSError, AttributeError, ValueError):
         return None
-    return _parse_rocm_smi(out)
+    best = None
+    for vendor, name, dedicated, flags in cards:
+        if vendor != 0x1002 or flags & 3:  # DXGI_ADAPTER_FLAG_REMOTE | SOFTWARE
+            continue
+        mib = dedicated // (1024 * 1024)
+        if mib and (best is None or mib > best[1]):
+            best = (name.strip() or "AMD GPU", mib)
+    return best
 
 
 # ---------------------------------------------------------------------------
@@ -225,7 +296,7 @@ def _detect_ram_mb() -> int:
 
 
 def detect_hardware() -> HardwareProfile:
-    """Auto-detect GPU vendor/name/VRAM (nvidia-smi -> rocm-smi ->
+    """Auto-detect GPU vendor/name/VRAM (nvidia-smi -> rocm-smi or Windows DXGI ->
     system_profiler, in that priority order) and CPU core count / RAM
     (platform/os, per-OS), falling back to CPU-only when nothing is found."""
     os_name = platform.system().lower()
